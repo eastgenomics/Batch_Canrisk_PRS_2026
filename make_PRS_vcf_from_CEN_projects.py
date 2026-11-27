@@ -43,3 +43,39 @@ df_unique.sort_values(by="name", inplace=True, ascending=False)
 
 # Save dataframe
 df_unique.to_csv("CEN_project_list.csv", index=False)
+
+
+# For each project, get the list of all bam files.
+rows = []
+for project in df_unique.to_dict("records"):
+    bam_files = dxpy.find_data_objects(
+        classname='file',
+        name='*.bam',
+        name_mode='glob',
+        project=project['id'],
+        describe=True
+        )
+
+    for bam_file in bam_files:
+        info = bam_file['describe']
+        rows.append({
+            "project_name": project['name'],
+            "project_id": project['id'],
+            "bam_file_name": info["name"],
+            "bam_file_id": info['id'],
+        })
+
+bam_df = pd.DataFrame.from_records(
+    rows,
+    columns=["project_name", "project_id", "bam_file_name", "bam_file_id"]
+)
+
+# create a new col with the sample name (i.e. no _markdup.bam suffix)
+bam_df['sample_name'] = bam_df['bam_file_name'].str.replace(
+    r'_markdup\.bam$', '', regex=True
+    )
+
+# Save bam_df content
+bam_df.to_csv("bam_df.csv", index=False)
+
+
