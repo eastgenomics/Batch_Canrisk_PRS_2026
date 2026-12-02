@@ -230,3 +230,174 @@ for bam in bam_df.to_dict("records"):
 all_fastq_df = all_fastq_df.drop_duplicates(subset=["filename"])
 
 all_fastq_df.to_csv("all_fastq_df.csv", index=False)
+
+# running all_fastq_df takes around 40 min, so loading a saved df saves time
+all_fastq_df = pd.read_csv("all_fastq_df.csv")
+
+live_fastq_df = all_fastq_df[all_fastq_df["status"]=="live"].copy()
+
+
+# FUNCTIONS USED ORGANISE AND RUN CANRISK WORKFLOWS IN BULK
+def remove_controls(
+    fastq_df,
+    bamfilename_col: str
+):
+    """
+    Remove any control samples in a given dataframe
+    (i.e. any samples that have a Q or have NA12878 in the samplename)
+
+    Args:
+        fastq_df (_pandas.DataFrame_):
+            Dataframe which has all of the fastqs of interest
+        bamfilename_col (_str_):
+            Column name where the bamfilenames reside
+
+    Return:
+        _pandas.DataFrame_:
+            filtered dataframe with control samples removed
+    """
+
+    mask = fastq_df[bamfilename_col].str.contains(r"Q|NA12878", na=False)
+    filtered_fastq_df = fastq_df[~mask]
+
+    return filtered_fastq_df
+
+
+def run_canrisk_workflow(
+    project_id_dest,
+    samplename,
+    reads_fastqgzs,
+    reads2_fastqgzs,
+    workflow_id="workflow-J0bQjb84GkXpzgBx7533jPF9"
+):
+    """
+    Run the Canrisk PRS workflow in a given project-id
+
+    Args:
+        project_id_dest (_str_):
+            DNAnexus project-id where to run the workflow
+        samplename (_str_):
+            Name of the sample, will be used to make a custom workflowname
+        reads_fastqgzs (_list_):
+            list of dxlinks containing read1_fastqs
+        reads2_fastqgzs (_list_):
+            list of dxlinks containing read2_fastqs
+        workflow_id (str, optional):
+            Canrisk workflow, the latest one set to default.
+            Defaults is "workflow-J0bQjb84GkXpzgBx7533jPF9".
+    """
+
+    # 1. Connect to the workflow using its DNAnexus ID (and optional project ID)
+    workflow = dxpy.DXWorkflow(dxid=workflow_id)
+
+    # 2. Define inputs using the format "<stage_id>.<input_name>" or "<stage_index>.<input_name>"
+    # File inputs must be wrapped as DNAnexus links using dxpy.dxlink()
+    workflow_inputs = {
+        "stage-sentieon_dnaseq.reads_fastqgzs": reads_fastqgzs,
+        "stage-sentieon_dnaseq.reads2_fastqgzs": reads2_fastqgzs,
+        "stage-canrisk_vcf.convert_gt_cnv": False
+    }
+
+    # 3. Launch the workflow
+    analysis = workflow.run(
+        workflow_inputs,
+        project=project_id_dest,          # Project context where the analysis runs
+        folder="/Canrisk_output",         # Destination folder for outputs
+        name=f"Canrisk for {samplename}", # Custom name for the analysis
+    )
+
+    print(f"Started analysis: {analysis.get_id()}")
+
+
+def get_samplename_from_bamfilename(bamfilename: str):
+    """
+    Return samplename given bamfilename
+
+    Args:
+        bamfilename (str): bamfilename string
+            e.g. "sample_name_markdup.bam"
+
+    Returns:
+        _str_: removes the "_markdup.bam" suffix
+            e.g. "sample_name"
+    """
+    result = bamfilename.removesuffix("_markdup.bam")
+    return result
+
+
+def get_fastqgz_lists(
+    input_df,
+    bamfilename: str,
+    bamfilename_col="bam_file_name",
+):
+    """
+    Get 2 lists of fastqs (i.e. reads_1 and reads_2). Given the fastq_df
+    and the bamfilename of interest
+
+    Args:
+        input_df (_pandas.DataFrame_): dataframe containing all fastqs
+        bamfilename (str): bamfilename where we want to get the fastq files
+        bamfilename_col (str, optional): Defaults to "bam_file_name".
+
+    Raises:
+        ValueError: Number of fastqs files for {bamfilename} is not 4"
+        ValueError: If any required suffixes are missing"
+
+    Returns:
+        list: input list for reads_fastqgzs
+        list: input list for reads2_fastqgzs
+    """
+
+    df = input_df[
+        input_df[bamfilename_col] == bamfilename
+        ].copy()
+
+    required_suffixes = {
+        'L001_R1_001.fastq.gz',
+        'L001_R2_001.fastq.gz',
+        'L002_R1_001.fastq.gz',
+        'L002_R2_001.fastq.gz'
+        }
+
+    fastq_file_L001_R1 = df[df["suffix_type"] == "L001_R1_001.fastq.gz"]
+    fastq_file_L002_R1 = df[df["suffix_type"] == "L002_R1_001.fastq.gz"]
+    fastq_file_L001_R2 = df[df["suffix_type"] == "L001_R2_001.fastq.gz"]
+    fastq_file_L002_R2 = df[df["suffix_type"] == "L002_R2_001.fastq.gz"]
+
+    # Defining the staging area 52 project id
+    stag_proj = "project-FpVG0G84X7kzq58g19vF1YJQ"
+    reads_fastqgzs = [
+        dxpy.dxlink(
+            fastq_file_L001_R1["file-id"].iloc[0],
+            project_id=stag_proj
+            ),
+        dxpy.dxlink(
+            fastq_file_L002_R1["file-id"].iloc[0],
+            project_id=stag_proj
+            )
+    ]
+
+    reads2_fastqgzs = [
+        dxpy.dxlink(
+            fastq_file_L001_R2["file-id"].iloc[0],
+            project_id=stag_proj
+            ),
+        dxpy.dxlink(
+            fastq_file_L002_R2["file-id"].iloc[0],
+            project_id=stag_proj
+            )
+    ]
+
+    # ERROR RAISES
+    if len(df) != 4:
+        raise ValueError(
+        f"Number of fastqs files for {bamfilename} is not 4"
+        )
+
+    for suffix in required_suffixes:
+        if suffix not in set(df["suffix_type"]):
+            raise ValueError(
+                f"Suffix {suffix} is missing."
+            )
+
+    return reads_fastqgzs, reads2_fastqgzs
